@@ -20,6 +20,7 @@ All settings are under `pythonReferenceCounter` namespace:
 |---------|------|---------|-------------|
 | `pythonReferenceCounter.showZeroReferences` | boolean | `true` | Show CodeLens even for zero references |
 | `pythonReferenceCounter.enableFor` | enum | `both` | Which symbols get CodeLens: `both`, `classes`, or `functions` (functions + methods) |
+| `pythonReferenceCounter.countImports` | boolean | `false` | Count `import` statements as references. A language server reports the name in `from module import name` as a reference, which inflates the count of every symbol used across files; off by default so the number reflects actual use sites |
 | `pythonReferenceCounter.enableFallbackWorkspaceScan` | boolean | `true` | Safety net used **only** when no Python language server resolves a symbol (extension missing or still indexing): a naive full-workspace text search. Slower and may over-count; skipped entirely when the server returns results |
 
 ### 📦 Requirements

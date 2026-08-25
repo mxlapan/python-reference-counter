@@ -1,6 +1,6 @@
 import * as assert from 'assert';
 import * as vscode from 'vscode';
-import { PythonReferenceProvider } from '../extension';
+import { PythonReferenceProvider, _internals } from '../extension';
 
 // NOTE: These tests cover lightweight parsing logic (definition recognition,
 // method vs. function classification, string skipping, name positioning)
@@ -119,5 +119,124 @@ suite('PythonReferenceProvider parsing', () => {
 		const doc = createDoc(['class A:', 'def b():'].join('\n'));
 		const lenses = await provider.provideCodeLenses(doc, token());
 		assert.strictEqual(lenses.length, 2);
+	});
+
+	const keyOf = (l: vscode.CodeLens) => (l as unknown as { key: string }).key;
+
+	test('same-named methods in different classes get distinct cache keys', async () => {
+		const source = [
+			'class A:',
+			'    def run(self):',
+			'        pass',
+			'class B:',
+			'    def run(self):',
+			'        pass',
+		].join('\n');
+		const lenses = await provider.provideCodeLenses(createDoc(source), token());
+		const keys = lenses.map(keyOf);
+		assert.deepStrictEqual(keys, ['A', 'A.run', 'B', 'B.run']);
+		assert.strictEqual(new Set(keys).size, keys.length, 'cache keys must be unique per file');
+	});
+
+	test('dunder symbols get no CodeLens', async () => {
+		const source = [
+			'class A:',
+			'    def __init__(self):',
+			'        pass',
+			'    def __str__(self):',
+			'        pass',
+			'    def visible(self):',
+			'        pass',
+			'    def __private(self):',
+			'        pass',
+			'    def _single(self):',
+			'        pass',
+		].join('\n');
+		const lenses = await provider.provideCodeLenses(createDoc(source), token());
+		assert.deepStrictEqual(lenses.map(nameOf), ['A', 'visible', '__private', '_single'],
+			'dunder methods are skipped; name-mangled and single-underscore names are not');
+	});
+
+	test('a name-mangled class keeps its lens, a dunder one does not', async () => {
+		const mangled = await provider.provideCodeLenses(createDoc('class __Meta:\n    pass'), token());
+		assert.deepStrictEqual(mangled.map(nameOf), ['__Meta']);
+		const dunder = await provider.provideCodeLenses(createDoc('def __getattr__(name):\n    pass'), token());
+		assert.deepStrictEqual(dunder.map(nameOf), []);
+	});
+
+	test('duplicate symbol paths (e.g. @overload) are disambiguated', () => {
+		const seen = new Map<string, number>();
+		assert.strictEqual(_internals.uniqueKey('A.f', seen), 'A.f');
+		assert.strictEqual(_internals.uniqueKey('A.f', seen), 'A.f#2');
+		assert.strictEqual(_internals.uniqueKey('A.f', seen), 'A.f#3');
+	});
+});
+
+suite('workspace scan tokenizer', () => {
+	type Triple = '"""' | "'''" | null;
+
+	function scan(line: string, state: Triple = null): { names: string[]; state: Triple } {
+		const names: string[] = [];
+		const next = _internals.scanIdentifiers(line, state, (name: string) => { names.push(name); });
+		return { names, state: next };
+	}
+
+	test('skips comments', () => {
+		assert.deepStrictEqual(scan('value = helper()  # calls helper again').names, ['value', 'helper']);
+	});
+
+	test('skips string literals but keeps f-string interpolations', () => {
+		assert.deepStrictEqual(scan('msg = "helper is nice"').names, ['msg']);
+		assert.deepStrictEqual(scan('msg = f"{helper()} done"').names, ['msg', 'helper']);
+		assert.deepStrictEqual(scan('msg = f"{{helper}} literal"').names, ['msg']);
+	});
+
+	test('does not report a string prefix as an identifier', () => {
+		assert.deepStrictEqual(scan('path = r"C:\\tmp"').names, ['path']);
+		assert.deepStrictEqual(scan('data = rb"bytes"').names, ['data']);
+	});
+
+	test('handles escaped quotes inside strings', () => {
+		assert.deepStrictEqual(scan('msg = "a \\" helper" + tail').names, ['msg', 'tail']);
+	});
+
+	test('tracks triple-quoted blocks across lines', () => {
+		const open = scan('text = """start helper');
+		assert.deepStrictEqual(open.names, ['text']);
+		assert.strictEqual(open.state, '"""');
+		const inside = scan('    helper is only prose here', open.state);
+		assert.deepStrictEqual(inside.names, []);
+		const closed = scan('""" + helper()', open.state);
+		assert.deepStrictEqual(closed.names, ['helper']);
+		assert.strictEqual(closed.state, null);
+	});
+
+	test('attribute access is still tokenized (method call sites)', () => {
+		assert.deepStrictEqual(scan('obj.run()').names, ['obj', 'run']);
+	});
+
+	test('recognises plain and from-imports', () => {
+		const lines = ['import helper', 'from pkg import helper', 'from . import helper', 'helper()'];
+		assert.strictEqual(_internals.isImportReference(lines, 0), true);
+		assert.strictEqual(_internals.isImportReference(lines, 1), true);
+		assert.strictEqual(_internals.isImportReference(lines, 2), true);
+		assert.strictEqual(_internals.isImportReference(lines, 3), false, 'a call site is not an import');
+	});
+
+	test('recognises names inside a parenthesised import list', () => {
+		const lines = ['from pkg import (', '    alpha,', '    beta as b,', ')', '', 'alpha()'];
+		assert.strictEqual(_internals.isImportReference(lines, 1), true);
+		assert.strictEqual(_internals.isImportReference(lines, 2), true);
+		assert.strictEqual(_internals.isImportReference(lines, 5), false);
+	});
+
+	test('does not mistake ordinary code for an import continuation', () => {
+		const lines = ['def run():', '    total = 0', '    helper()'];
+		assert.strictEqual(_internals.isImportReference(lines, 2), false);
+	});
+
+	test('importlib / a variable named import-ish is not an import statement', () => {
+		assert.strictEqual(_internals.isImportReference(['imported = helper()'], 0), false);
+		assert.strictEqual(_internals.isImportReference(['x = "from pkg import helper"'], 0), false);
 	});
 });

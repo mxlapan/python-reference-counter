@@ -15,6 +15,7 @@ coverage/**
 .vscode-test.mjs
 
 # Editor / VCS / misc
+.claude/**
 .vscode/**
 .git/**
 .gitignore

@@ -7,6 +7,36 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and this project adheres (as applicable) to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - 2026-08-25
+### Fixed
+- Workspace text scan no longer runs when a non-Microsoft language server is in use. Server detection sniffed for the `ms-python.python` / `ms-python.vscode-pylance` extension ids, so Pyright, basedpyright, Jedi and Ruff users — and anyone whose Python extension lives on the other side of a Remote/WSL split, where `getExtension` cannot see it — were classified as "no language server" and got the workspace-wide scan on every symbol. Detection is now capability-based: the scan is disabled the moment any server answers a document-symbol or reference query
+- No scan can run during the first seconds after activation either: a server that has not started yet looked exactly like no server at all, which is precisely when a workspace-wide scan is most damaging. Symbols show the neutral "…" placeholder until detection settles
+- The indexing state machine could deadlock. Symbols left pending when their editor closed or scrolled out of view were never removed, so the pending set never drained: the retry budget was never reset and the one-shot verification pass never ran. Pending entries now expire, and the state is per-document instead of shared across the whole workspace (one slow file used to spend the budget for every other file)
+- The verification pass now runs again for every later indexing episode (language-server restart, interpreter switch, large checkout), not just the first one
+- Method reference counts are no longer post-filtered by the `object.method` heuristic when the language server produced them. Lenses discovered by the regex fallback (which happens while the server is still indexing) were being filtered as if their references were guessed, under-counting methods referenced in any other form
+
+### Performance
+- Counts are cached per symbol path (`Outer.method`) rather than per document version, so an edit no longer invalidates the whole file. While typing, cached counts are served synchronously and a single re-query runs once editing pauses; previously every keystroke re-queried the language server once per visible symbol
+- Reference queries are now bounded (6 concurrent) and de-duplicated. A screenful of lenses used to fire one concurrent request per symbol at the language server
+- Document symbols are cached per document version, so a retry tick, a verification refresh and a scroll no longer each pay a round trip to the language server
+- The no-server scan builds one shared index for every symbol name in the requesting file instead of re-scanning the workspace once per symbol, and it keeps no file text in memory. Scan results are capped at 5000 files, skip files above 2 MB, and honour the user's `files.exclude` / `search.exclude` settings
+- Retries back off (1s → 15s, up to 3 minutes) instead of giving up after 16 seconds, so counts still fill in on a large workspace that takes a minute to index. If the server never answers, the lens falls back to a scanned count rather than a confidently wrong 0 — and switches back to semantic counts if the server later recovers
+
+### Added
+- `pythonReferenceCounter.countImports` setting (default `false`). A language server reports the name in `from module import name` as a reference, so every symbol used from another file counted its import as a use site. Imports are now excluded by default — a symbol imported once and called once reads `1 reference`, not `2`. Set the option to `true` to restore the previous behaviour
+
+### Changed
+- Symbols whose name starts with `__` no longer get a CodeLens. Dunder methods (`__init__`, `__str__`, `__enter__`, ...) are invoked implicitly by the interpreter, so their reference count is meaningless: a class instantiated all over the workspace still showed `__init__` as unreferenced. Both underscore pairs are required, so a name-mangled member (`__private`), whose call sites are ordinary and countable, keeps its count
+
+### Accuracy
+- Counts taken while the language server was still building its index are corrected automatically. A partially built index answers reference queries with a partial — but non-empty, and therefore trusted — result, and such a count never went through the "still indexing" path, so nothing ever re-checked it. Every document now gets one unconditional re-check a few seconds after its first counts land
+- Saving a Python file re-checks the cached counts of every other open file. Counts are cached per symbol and survive edits, so a call site added in one file used to leave the counts of the file it calls out of date. A cached count older than a minute is re-checked as well, covering unsaved edits elsewhere
+- Re-checks run in the background and repaint only when a number actually changed, instead of dropping the cache and forcing every lens in the file to be re-resolved
+- Document symbols are no longer cached for the lifetime of a document version: a truncated symbol list returned by a still-indexing server could otherwise leave symbols without a lens until the next edit
+
+- The no-server scan no longer counts occurrences inside string literals and docstrings, no longer mistakes a string prefix (`f"..."`, `rb'...'`) for an identifier, and no longer loses the rest of a line to a `#` that is inside a string. Identifiers inside f-string `{...}` interpolations are counted, since those are real references
+- Symbols that share a dotted path within one file (`@overload`, `if TYPE_CHECKING:` branches) no longer share a cache entry
+
 ## [2.0.2] - 2026-07-16
 ### Fixed
 - CodeLens counts no longer flicker (0 → N → 0 → N) when a file is first opened while the language server is still indexing. The bounded re-resolve used to clear the whole resolve cache on every retry, forcing already-correct counts to re-query mid-indexing and momentarily drop back to 0; retries now re-resolve only the still-pending symbols, so a count that has been shown never regresses

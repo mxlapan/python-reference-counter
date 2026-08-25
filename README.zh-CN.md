@@ -20,6 +20,7 @@
 |--------|------|--------|------|
 | `pythonReferenceCounter.showZeroReferences` | boolean | `true` | 即使引用数为零也显示 CodeLens |
 | `pythonReferenceCounter.enableFor` | enum | `both` | 为哪些符号显示 CodeLens:`both`(两者)、`classes`(仅类)、`functions`(函数 + 方法) |
+| `pythonReferenceCounter.countImports` | boolean | `false` | 是否把 `import` 语句计为引用。语言服务器会把 `from module import name` 中的 name 作为一次引用返回，这会让每个被跨文件使用的符号计数虚高;默认关闭,使数字只反映真正的使用点 |
 | `pythonReferenceCounter.enableFallbackWorkspaceScan` | boolean | `true` | **仅**在没有任何 Python 语言服务器解析到符号时(扩展缺失或尚在建立索引)启用的兜底方案:对整个工作区做朴素文本搜索。速度较慢且可能多计;只要语言服务器返回了结果就会跳过此扫描 |
 
 ### 📦 环境要求

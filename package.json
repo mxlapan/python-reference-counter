@@ -2,7 +2,7 @@
   "name": "python-reference-counter",
   "displayName": "Python Reference Counter",
   "description": "Show Python function / method / class reference counts via CodeLens (PyCharm style).",
-  "version": "2.0.2",
+  "version": "2.1.0",
   "publisher": "maxim-lapan",
   "engines": {
     "vscode": "^1.102.0"
@@ -48,6 +48,11 @@
           ],
           "default": "both",
           "description": "Which Python symbols to show reference counts for"
+        },
+        "pythonReferenceCounter.countImports": {
+          "type": "boolean",
+          "default": false,
+          "description": "Count `import` statements as references. A language server reports the name in `from module import name` as a reference, which inflates the count of every symbol used across files. Off by default so the number reflects actual use sites."
         },
         "pythonReferenceCounter.enableFallbackWorkspaceScan": {
           "type": "boolean",
