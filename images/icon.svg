@@ -1,0 +1,30 @@
+<!-- Source for images/icon.png (the Marketplace icon must be PNG). Re-render at 256x256 after editing. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3776AB"/>
+      <stop offset="1" stop-color="#1F4B75"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Background tile -->
+  <rect x="8" y="8" width="240" height="240" rx="52" fill="url(#bg)"/>
+
+  <!-- CodeLens hint line above the definition -->
+  <rect x="44" y="58" width="64" height="12" rx="6" fill="#FFD43B" opacity="0.55"/>
+
+  <!-- def line: keyword + name -->
+  <rect x="44" y="84" width="50" height="22" rx="11" fill="#FFD43B"/>
+  <rect x="104" y="84" width="104" height="22" rx="11" fill="#FFFFFF"/>
+
+  <!-- Function body (indented) -->
+  <rect x="72" y="124" width="112" height="16" rx="8" fill="#FFFFFF" opacity="0.55"/>
+  <rect x="72" y="156" width="72" height="16" rx="8" fill="#FFFFFF" opacity="0.55"/>
+  <rect x="72" y="188" width="44" height="16" rx="8" fill="#FFFFFF" opacity="0.55"/>
+
+  <!-- Reference-count badge -->
+  <circle cx="184" cy="180" r="56" fill="#1F4B75"/>
+  <circle cx="184" cy="180" r="46" fill="#FFD43B"/>
+  <!-- Digit "3" (DejaVu Sans Bold, 60px) as an outline, so rendering does not depend on installed fonts -->
+  <path fill="#1F4B75" d="M 191.07521 177.416 Q 195.49902 178.5586 197.79883 181.38574 Q 200.09863 184.21289 200.09863 188.57813 Q 200.09863 195.08203 195.11816 198.46582 Q 190.1377 201.84961 180.5869 201.84961 Q 177.21779 201.84961 173.834 201.3076 Q 170.4502 200.76563 167.13965 199.68164 L 167.13965 190.98047 Q 170.30371 192.5625 173.42383 193.36816 Q 176.54395 194.17383 179.56154 194.17383 Q 184.04395 194.17383 186.43163 192.6211 Q 188.81934 191.06836 188.81934 188.16797 Q 188.81934 185.17969 186.37303 183.6416 Q 183.92676 182.10352 179.15137 182.10352 L 174.63966 182.10352 L 174.63966 174.83788 L 179.38573 174.83788 Q 183.6338 174.83788 185.71387 173.50488 Q 187.79395 172.17188 187.79395 169.44727 Q 187.79395 166.92773 185.77246 165.55078 Q 183.75098 164.17383 180.05957 164.17383 Q 177.33496 164.17383 174.55176 164.78906 Q 171.76855 165.4043 169.01465 166.60547 L 169.01465 158.34375 Q 172.35449 157.40625 175.63574 156.9375 Q 178.91699 156.46875 182.08104 156.46875 Q 190.60645 156.46875 194.83984 159.2666 Q 199.07324 162.06445 199.07324 167.68945 Q 199.07324 171.52734 197.05176 173.97363 Q 195.03029 176.41992 191.07521 177.416 Z"/>
+</svg>

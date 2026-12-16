@@ -93,31 +93,47 @@ interface Settings {
   enableFallback: boolean;
 }
 
+// The two language-server queries the provider is built on. Injectable so the
+// caching / retry / re-check logic can be exercised without a real server.
+export interface LanguageFeatures {
+  documentSymbols(uri: vscode.Uri): Thenable<(vscode.DocumentSymbol | vscode.SymbolInformation)[] | undefined>;
+  references(uri: vscode.Uri, position: vscode.Position): Thenable<vscode.Location[] | undefined>;
+}
+
+const COMMAND_FEATURES: LanguageFeatures = {
+  documentSymbols: uri => vscode.commands.executeCommand<(vscode.DocumentSymbol | vscode.SymbolInformation)[]>(
+    'vscode.executeDocumentSymbolProvider', uri
+  ),
+  references: (uri, position) => vscode.commands.executeCommand<vscode.Location[]>(
+    'vscode.executeReferenceProvider', uri, position
+  ),
+};
+
 export class PythonReferenceProvider implements vscode.CodeLensProvider {
 
   private readonly _onDidChangeCodeLenses = new vscode.EventEmitter<void>();
   public readonly onDidChangeCodeLenses = this._onDidChangeCodeLenses.event;
 
+  // Fires (once per detection cycle) when a symbol had to be resolved with no
+  // Python language server at all — the moment the degraded mode actually
+  // kicks in, which is when recommending a server is worth an interruption.
+  private readonly _onDidDetectNoLanguageServer = new vscode.EventEmitter<void>();
+  public readonly onDidDetectNoLanguageServer = this._onDidDetectNoLanguageServer.event;
+  private reportedNoLanguageServer = false;
+
   private readonly disposables: vscode.Disposable[] = [];
 
   // Optional diagnostic sink. When provided (by activate), debug lines go to a
   // dedicated Output channel instead of the shared Debug Console.
-  constructor(private readonly log?: vscode.LogOutputChannel) {
+  constructor(
+    private readonly log?: vscode.LogOutputChannel,
+    private readonly features: LanguageFeatures = COMMAND_FEATURES
+  ) {
     this.settings = readSettings();
     this.disposables.push(
       vscode.workspace.onDidChangeTextDocument(e => this.onDocumentChanged(e.document)),
       vscode.workspace.onDidCloseTextDocument(doc => this.forgetDocument(doc.uri.toString())),
-      vscode.workspace.onDidSaveTextDocument(doc => {
-        if (doc.languageId !== 'python') { return; }
-        this.fallbackIndex = null;
-        // Counts are cached per symbol and survive edits, so a call site added
-        // in THIS file leaves every other file's cached count out of date.
-        // Re-check them in the background; the repaint only happens if a number
-        // really moved.
-        for (const key of this.counts.keys()) {
-          if (key !== doc.uri.toString()) { void this.recheckDocument(key); }
-        }
-      })
+      vscode.workspace.onDidSaveTextDocument(doc => this.onDocumentSaved(doc))
     );
   }
 
@@ -168,13 +184,29 @@ export class PythonReferenceProvider implements vscode.CodeLensProvider {
   private readonly queryWaiters: (() => void)[] = [];
   private readonly inFlightQueries = new Map<string, Promise<vscode.Location[]>>();
 
-  // Short-lived, shared index of the workspace text scan used by the no-server
-  // fallback, keyed by the set of names it was built for.
-  private fallbackIndex: { at: number; key: string; index: Map<string, Occurrence[]> } | null = null;
-  private fallbackInFlight: { key: string; promise: Promise<Map<string, Occurrence[]>> } | null = null;
-  private static readonly SCAN_TTL_MS = 10000;
+  // Shared index of the workspace text scan used by the no-server fallback. It
+  // covers the union of the names requested so far, so moving between files
+  // reuses it instead of rescanning the workspace for each file. A file watcher
+  // (created on first use) and saves invalidate it; the TTL is only a backstop.
+  private fallbackIndex: { at: number; names: Set<string>; index: Map<string, Occurrence[]> } | null = null;
+  private fallbackInFlight: { names: Set<string>; promise: Promise<Map<string, Occurrence[]>> } | null = null;
+  // Bumped on every invalidation, so a scan that was already running when a
+  // file changed does not publish its (now outdated) result.
+  private scanGeneration = 0;
+  private scanWatcher?: vscode.FileSystemWatcher;
+  private static readonly SCAN_TTL_MS = 5 * 60_000;
   private static readonly MAX_SCAN_FILES = 5000;
   private static readonly MAX_SCAN_FILE_BYTES = 2_000_000;
+  private static readonly MAX_INDEXED_NAMES = 2000;
+  private static readonly SCAN_CONCURRENCY = 16;
+
+  // Saving a file can change the counts shown in every other file. Only files
+  // on screen are re-checked (once saves pause); the rest are marked stale and
+  // re-checked the next time they are shown.
+  private readonly staleDocuments = new Set<string>();
+  private readonly saveRecheckKeys = new Set<string>();
+  private saveRecheckTimer?: ReturnType<typeof setTimeout>;
+  private static readonly SAVE_RECHECK_DELAY_MS = 1000;
 
   // Bounded re-resolve used while a language server is present but still
   // indexing (references momentarily come back empty). Backs off so a large
@@ -190,29 +222,30 @@ export class PythonReferenceProvider implements vscode.CodeLensProvider {
   /** Ask VS Code to re-resolve all CodeLenses (e.g. after a settings change). */
   public refresh(): void {
     this.settings = readSettings();
-    this.counts.clear();
-    this.symbolCache.clear();
-    this.lineCache.clear();
-    this.documentNames.clear();
-    this.fallbackIndex = null;
-    for (const key of [...this.indexStates.keys()]) { this.clearIndexState(key); }
-    for (const timer of this.revalidateTimers.values()) { clearTimeout(timer); }
-    this.revalidateTimers.clear();
+    this.clearCaches();
     this._onDidChangeCodeLenses.fire();
   }
 
   public dispose(): void {
+    this.clearCaches();
     this._onDidChangeCodeLenses.dispose();
+    this._onDidDetectNoLanguageServer.dispose();
+    for (const d of this.disposables) { d.dispose(); }
+    this.disposables.length = 0;
+  }
+
+  private clearCaches(): void {
     this.counts.clear();
     this.symbolCache.clear();
     this.lineCache.clear();
     this.documentNames.clear();
-    this.fallbackIndex = null;
+    this.staleDocuments.clear();
+    this.saveRecheckKeys.clear();
+    if (this.saveRecheckTimer) { clearTimeout(this.saveRecheckTimer); this.saveRecheckTimer = undefined; }
+    this.invalidateScan();
     for (const key of [...this.indexStates.keys()]) { this.clearIndexState(key); }
     for (const timer of this.revalidateTimers.values()) { clearTimeout(timer); }
     this.revalidateTimers.clear();
-    for (const d of this.disposables) { d.dispose(); }
-    this.disposables.length = 0;
   }
 
   private onDocumentChanged(document: vscode.TextDocument): void {
@@ -220,7 +253,32 @@ export class PythonReferenceProvider implements vscode.CodeLensProvider {
     const key = document.uri.toString();
     if (this.counts.has(key)) { this.scheduleRevalidate(key); }
     // The no-server scan reads files from disk, so unsaved edits do not affect
-    // it; a saved change does (handled by onDidSaveTextDocument).
+    // it; a saved change does (handled by onDocumentSaved).
+  }
+
+  // Counts are cached per symbol and survive edits, so a call site added in the
+  // saved file leaves other files' cached counts out of date. Re-checking every
+  // cached file on every save (what this used to do) cost files × symbols
+  // reference queries per save — with auto-save, a language server kept busy
+  // for as long as the user typed. Now only files on screen are re-checked,
+  // once saves pause; the rest are re-checked when they are next shown.
+  private onDocumentSaved(document: vscode.TextDocument): void {
+    if (document.languageId !== 'python') { return; }
+    this.invalidateScan();
+    const saved = document.uri.toString();
+    for (const key of this.counts.keys()) {
+      if (key !== saved) { this.saveRecheckKeys.add(key); }
+    }
+    if (this.saveRecheckKeys.size === 0) { return; }
+    if (this.saveRecheckTimer) { clearTimeout(this.saveRecheckTimer); }
+    this.saveRecheckTimer = setTimeout(() => {
+      this.saveRecheckTimer = undefined;
+      const visible = visibleDocumentKeys();
+      for (const key of this.saveRecheckKeys) {
+        if (visible.has(key)) { void this.recheckDocument(key); } else { this.staleDocuments.add(key); }
+      }
+      this.saveRecheckKeys.clear();
+    }, PythonReferenceProvider.SAVE_RECHECK_DELAY_MS);
   }
 
   private forgetDocument(key: string): void {
@@ -228,6 +286,8 @@ export class PythonReferenceProvider implements vscode.CodeLensProvider {
     this.symbolCache.delete(key);
     this.lineCache.delete(key);
     this.documentNames.delete(key);
+    this.staleDocuments.delete(key);
+    this.saveRecheckKeys.delete(key);
     this.clearIndexState(key);
     const timer = this.revalidateTimers.get(key);
     if (timer) { clearTimeout(timer); this.revalidateTimers.delete(key); }
@@ -253,6 +313,7 @@ export class PythonReferenceProvider implements vscode.CodeLensProvider {
       }
       if (!stale) { return; }
       this.counts.delete(key);
+      this.staleDocuments.delete(key);
       this._onDidChangeCodeLenses.fire();
     }, PythonReferenceProvider.REVALIDATE_DELAY_MS));
   }
@@ -336,14 +397,19 @@ export class PythonReferenceProvider implements vscode.CodeLensProvider {
   private async recheckDocument(docKey: string): Promise<void> {
     const byKey = this.counts.get(docKey);
     const document = vscode.workspace.textDocuments.find(d => d.uri.toString() === docKey);
-    if (!byKey || !document || this.rechecking.has(docKey)) { return; }
+    if (!byKey || !document) { return; }
+    // A re-check already running may have queried some symbols before the
+    // change that prompted this one (e.g. a save); run once more after it.
+    if (this.rechecking.has(docKey)) { this.recheckQueued.add(docKey); return; }
 
     this.rechecking.add(docKey);
+    this.staleDocuments.delete(docKey);
     this.symbolCache.delete(docKey);
     try {
       await this.recheckEntries(docKey, document, byKey);
     } finally {
       this.rechecking.delete(docKey);
+      if (this.recheckQueued.delete(docKey)) { void this.recheckDocument(docKey); }
     }
   }
 
@@ -380,6 +446,7 @@ export class PythonReferenceProvider implements vscode.CodeLensProvider {
   // visually — the repaint only happens if a number moved.
   private static readonly MAX_COUNT_AGE_MS = 60000;
   private readonly rechecking = new Set<string>();
+  private readonly recheckQueued = new Set<string>();
 
   // Line text for reference locations, needed to tell an import from a use site.
   // Reads bytes via `fs.readFile` — never `openTextDocument`, which adds the
@@ -429,7 +496,7 @@ export class PythonReferenceProvider implements vscode.CodeLensProvider {
 
   private countTitle(count: number): string | null {
     if (!this.settings.showZero && count === 0) { return null; }
-    return `${count} reference${count === 1 ? '' : 's'}`;
+    return count === 1 ? vscode.l10n.t('{0} reference', count) : vscode.l10n.t('{0} references', count);
   }
 
   // One unconditional re-check per document, a few seconds after its first
@@ -478,10 +545,7 @@ export class PythonReferenceProvider implements vscode.CodeLensProvider {
       symbols = cached.symbols;
     } else {
       try {
-        symbols = await vscode.commands.executeCommand<(vscode.DocumentSymbol | vscode.SymbolInformation)[]>(
-          'vscode.executeDocumentSymbolProvider',
-          document.uri
-        );
+        symbols = await this.features.documentSymbols(document.uri);
       } catch (e) {
         this.logDebug('document symbol provider failed', e);
         return null;
@@ -630,7 +694,9 @@ export class PythonReferenceProvider implements vscode.CodeLensProvider {
       this.applyCount(codeLens, cached);
       if (cached.version !== codeLens.version) {
         this.scheduleRevalidate(docKey);
-      } else if (Date.now() - cached.at > PythonReferenceProvider.MAX_COUNT_AGE_MS) {
+      } else if (this.staleDocuments.has(docKey)
+        || Date.now() - cached.at > PythonReferenceProvider.MAX_COUNT_AGE_MS) {
+        // Stale: another file was saved while this one was off screen.
         void this.recheckDocument(docKey);
       }
       return codeLens;
@@ -660,6 +726,12 @@ export class PythonReferenceProvider implements vscode.CodeLensProvider {
       const serverPresent = codeLens.semantic || this.sawLanguageServer || hasPythonLanguageServer();
       const withinGrace = Date.now() - this.detectionStartedAt < PythonReferenceProvider.FALLBACK_GRACE_MS;
       const state = this.indexStateFor(docKey);
+
+      if (!languageServerResolved && !serverPresent && !withinGrace && !this.reportedNoLanguageServer) {
+        this.reportedNoLanguageServer = true;
+        this.log?.info('no Python language server answered within the detection window');
+        this._onDidDetectNoLanguageServer.fire();
+      }
 
       // The definition itself is never counted (matches the "N references"
       // convention used by PyCharm and VS Code's own reference CodeLens).
@@ -701,10 +773,12 @@ export class PythonReferenceProvider implements vscode.CodeLensProvider {
         if (!state.gaveUp) {
           state.pending.set(codeLens.key, Date.now());
           this.scheduleServerRetry(docKey, state);
+          // An empty command id renders as plain, non-clickable text: there is
+          // nothing to show yet, and clicking used to open an empty peek view.
           codeLens.command = {
             title: '…',
-            command: 'editor.action.showReferences',
-            arguments: [codeLens.uri, codeLens.range.start, []]
+            command: '',
+            tooltip: vscode.l10n.t('Waiting for the Python language server to finish indexing')
           };
           return codeLens;
         }
@@ -737,9 +811,14 @@ export class PythonReferenceProvider implements vscode.CodeLensProvider {
         this.scheduleFirstCheck(docKey, state);
       }
     } catch (err) {
-      this.logDebug('resolve error', err);
-      // Provide a valid (no-op) command so clicking the lens doesn't error.
-      codeLens.command = { title: '? references', command: 'editor.action.showReferences', arguments: [codeLens.uri, codeLens.range.start, []] };
+      // Warn, not debug: the lens tooltip points the user at this log.
+      this.log?.warn(`could not resolve references for ${codeLens.key}: ${String(err)}`);
+      // Non-clickable (empty command id), like the indexing placeholder.
+      codeLens.command = {
+        title: vscode.l10n.t('? references'),
+        command: '',
+        tooltip: vscode.l10n.t('Could not resolve references. See Output ▸ Python Reference Counter for details.')
+      };
     }
     return codeLens;
   }
@@ -750,6 +829,7 @@ export class PythonReferenceProvider implements vscode.CodeLensProvider {
     if (entry.title === null) { return; }
     codeLens.command = {
       title: entry.title,
+      tooltip: vscode.l10n.t('Show references to {0}', codeLens.name),
       command: 'editor.action.showReferences',
       arguments: [codeLens.uri, codeLens.range.start, entry.refs]
     };
@@ -778,9 +858,7 @@ export class PythonReferenceProvider implements vscode.CodeLensProvider {
     const promise = (async () => {
       await this.acquireQuerySlot();
       try {
-        return await vscode.commands.executeCommand<vscode.Location[]>(
-          'vscode.executeReferenceProvider', uri, position
-        ) || [];
+        return (await this.features.references(uri, position)) ?? [];
       } finally {
         this.releaseQuerySlot();
       }
@@ -832,7 +910,7 @@ export class PythonReferenceProvider implements vscode.CodeLensProvider {
   // shared pass instead of re-scanning the workspace per symbol.
   private async fallbackWorkspaceSearch(lens: PythonSymbolCodeLens, token: vscode.CancellationToken): Promise<vscode.Location[]> {
     const names = this.documentNames.get(lens.uri.toString()) ?? new Set([lens.name]);
-    const index = await this.getFallbackIndex(names, token);
+    const index = await this.getFallbackIndex(names);
     if (token.isCancellationRequested) { return []; }
 
     const out: vscode.Location[] = [];
@@ -847,26 +925,63 @@ export class PythonReferenceProvider implements vscode.CodeLensProvider {
     return out;
   }
 
-  private async getFallbackIndex(names: Set<string>, token: vscode.CancellationToken): Promise<Map<string, Occurrence[]>> {
-    const key = [...names].sort().join(',');
+  private async getFallbackIndex(names: Set<string>): Promise<Map<string, Occurrence[]>> {
     const now = Date.now();
-    if (this.fallbackIndex && this.fallbackIndex.key === key && now - this.fallbackIndex.at < PythonReferenceProvider.SCAN_TTL_MS) {
-      return this.fallbackIndex.index;
-    }
-    if (this.fallbackInFlight && this.fallbackInFlight.key === key) { return this.fallbackInFlight.promise; }
+    const current = this.fallbackIndex && now - this.fallbackIndex.at < PythonReferenceProvider.SCAN_TTL_MS
+      ? this.fallbackIndex : null;
+    if (current && isSubset(names, current.names)) { return current.index; }
+    if (this.fallbackInFlight && isSubset(names, this.fallbackInFlight.names)) { return this.fallbackInFlight.promise; }
 
-    const promise = this.buildFallbackIndex(names, token);
-    this.fallbackInFlight = { key, promise };
+    // Grow the indexed name set instead of replacing it: alternating between
+    // two files used to rescan the whole workspace on every switch. Names of a
+    // scan still running are folded in too, so the newer scan supersedes it
+    // rather than the two racing to overwrite each other.
+    const wanted = new Set(names);
+    for (const name of [...(current?.names ?? []), ...(this.fallbackInFlight?.names ?? [])]) {
+      if (wanted.size >= PythonReferenceProvider.MAX_INDEXED_NAMES) { break; }
+      wanted.add(name);
+    }
+
+    this.ensureScanWatcher();
+    const generation = this.scanGeneration;
+    // Deliberately not tied to the requesting lens's cancellation token: the
+    // result is shared, and a scan cut short by one caller scrolling away used
+    // to be cached — and served to every other caller — as if complete.
+    const promise = this.buildFallbackIndex(wanted);
+    this.fallbackInFlight = { names: wanted, promise };
     try {
       const index = await promise;
-      this.fallbackIndex = { at: Date.now(), key, index };
+      if (generation === this.scanGeneration) {
+        this.fallbackIndex = { at: Date.now(), names: wanted, index };
+      }
       return index;
     } finally {
       if (this.fallbackInFlight?.promise === promise) { this.fallbackInFlight = null; }
     }
   }
 
-  private async buildFallbackIndex(names: Set<string>, token: vscode.CancellationToken): Promise<Map<string, Occurrence[]>> {
+  private invalidateScan(): void {
+    this.scanGeneration++;
+    this.fallbackIndex = null;
+    this.fallbackInFlight = null;
+  }
+
+  // Created only once the fallback scan is actually used, so users with a
+  // language server never pay for it.
+  private ensureScanWatcher(): void {
+    if (this.scanWatcher) { return; }
+    const watcher = vscode.workspace.createFileSystemWatcher('**/*.py');
+    const invalidate = () => this.invalidateScan();
+    this.scanWatcher = watcher;
+    this.disposables.push(
+      watcher,
+      watcher.onDidCreate(invalidate),
+      watcher.onDidChange(invalidate),
+      watcher.onDidDelete(invalidate)
+    );
+  }
+
+  private async buildFallbackIndex(names: Set<string>): Promise<Map<string, Occurrence[]>> {
     const index = new Map<string, Occurrence[]>();
     if (names.size === 0) { return index; }
 
@@ -876,22 +991,39 @@ export class PythonReferenceProvider implements vscode.CodeLensProvider {
     // extension can do, and seeing it in the Output channel is how a user
     // confirms whether a language server was detected.
     this.log?.info(`no language server: scanning ${uris.length} workspace .py files for ${names.size} symbol name(s)`);
+
+    // Read files concurrently (one at a time made the scan latency-bound), but
+    // merge per-file results in file order so the output is deterministic.
     const decoder = new TextDecoder();
-    for (const uri of uris) {
-      if (token.isCancellationRequested) { break; }
-      try {
-        const bytes = await vscode.workspace.fs.readFile(uri);
-        if (bytes.byteLength > PythonReferenceProvider.MAX_SCAN_FILE_BYTES) { continue; }
-        this.indexFile(uri, decoder.decode(bytes), names, index);
-      } catch {
-        // Unreadable file — skip it.
+    const perFile: (Map<string, Occurrence[]> | undefined)[] = new Array(uris.length);
+    let next = 0;
+    const worker = async () => {
+      while (next < uris.length) {
+        const i = next++;
+        try {
+          const bytes = await vscode.workspace.fs.readFile(uris[i]);
+          if (bytes.byteLength > PythonReferenceProvider.MAX_SCAN_FILE_BYTES) { continue; }
+          perFile[i] = this.indexFile(uris[i], decoder.decode(bytes), names);
+        } catch {
+          // Unreadable file — skip it.
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(PythonReferenceProvider.SCAN_CONCURRENCY, uris.length) }, worker));
+
+    for (const fileIndex of perFile) {
+      if (!fileIndex) { continue; }
+      for (const [name, occurrences] of fileIndex) {
+        const list = index.get(name);
+        if (list) { list.push(...occurrences); } else { index.set(name, occurrences); }
       }
     }
     this.log?.info(`workspace scan finished in ${Date.now() - started}ms`);
     return index;
   }
 
-  private indexFile(uri: vscode.Uri, text: string, names: Set<string>, index: Map<string, Occurrence[]>): void {
+  private indexFile(uri: vscode.Uri, text: string, names: Set<string>): Map<string, Occurrence[]> {
+    const index = new Map<string, Occurrence[]>();
     const lines = text.split(/\r?\n/);
     let triple: TripleQuote = null;
     for (let ln = 0; ln < lines.length; ln++) {
@@ -912,6 +1044,7 @@ export class PythonReferenceProvider implements vscode.CodeLensProvider {
         if (list) { list.push(occ); } else { index.set(name, [occ]); }
       });
     }
+    return index;
   }
 
   private noteLanguageServer(via: string): void {
@@ -923,6 +1056,7 @@ export class PythonReferenceProvider implements vscode.CodeLensProvider {
   /** Re-run server detection (a language server was installed, enabled or removed). */
   public resetLanguageServerDetection(): void {
     this.sawLanguageServer = false;
+    this.reportedNoLanguageServer = false;
     this.detectionStartedAt = Date.now();
     this.refresh();
   }
@@ -948,6 +1082,24 @@ function isIdentStart(code: number): boolean {
 
 function isIdentPart(code: number): boolean {
   return isIdentStart(code) || (code >= 48 && code <= 57);
+}
+
+function isSubset<T>(subset: Set<T>, of: Set<T>): boolean {
+  for (const item of subset) {
+    if (!of.has(item)) { return false; }
+  }
+  return true;
+}
+
+// Every document currently on screen: text editors plus the cells of visible
+// notebooks (cell documents are what the CodeLens provider sees in a notebook).
+function visibleDocumentKeys(): Set<string> {
+  const keys = new Set<string>();
+  for (const editor of vscode.window.visibleTextEditors) { keys.add(editor.document.uri.toString()); }
+  for (const editor of vscode.window.visibleNotebookEditors) {
+    for (const cell of editor.notebook.getCells()) { keys.add(cell.document.uri.toString()); }
+  }
+  return keys;
 }
 
 // Disambiguate symbols that share a dotted path within one file (@overload,
@@ -1121,7 +1273,12 @@ export function activate(context: vscode.ExtensionContext) {
   const log = vscode.window.createOutputChannel('Python Reference Counter', { log: true });
   log.info('Python Reference Counter activated');
 
-  const selector = { language: 'python', scheme: 'file' };
+  // Files, plus Python cells of Jupyter notebooks (language servers such as
+  // Pylance resolve references across a notebook's cells).
+  const selector: vscode.DocumentSelector = [
+    { language: 'python', scheme: 'file' },
+    { language: 'python', scheme: 'vscode-notebook-cell' }
+  ];
   const provider = new PythonReferenceProvider(log);
   context.subscriptions.push(
     log,
@@ -1151,9 +1308,19 @@ export function activate(context: vscode.ExtensionContext) {
     })
   );
 
-  // A semantic server (Pylance) makes counts accurate and avoids the slow text
-  // scan, so nudge — once — toward installing it when none is present.
-  maybeRecommendPythonServer(context);
+  // A semantic server makes counts accurate and avoids the slow text scan, so
+  // nudge toward installing one — but only once the provider has established
+  // that no server answers at all. Checking for Microsoft's extension ids at
+  // activation (the old trigger) nagged Pyright/basedpyright/Jedi users, and
+  // anyone whose server was still starting, on every launch.
+  let recommended = false;
+  context.subscriptions.push(
+    provider.onDidDetectNoLanguageServer(() => {
+      if (recommended) { return; }
+      recommended = true;
+      void maybeRecommendPythonServer(context);
+    })
+  );
 }
 
 function hasPythonLanguageServer(): boolean {
@@ -1165,10 +1332,10 @@ async function maybeRecommendPythonServer(context: vscode.ExtensionContext): Pro
     return;
   }
 
-  const install = 'Install Python extension';
-  const dontShow = "Don't show again";
+  const install = vscode.l10n.t('Install Python extension');
+  const dontShow = vscode.l10n.t("Don't show again");
   const choice = await vscode.window.showInformationMessage(
-    'Python Reference Counter is most accurate and fastest with a Python language server. Install the official Python extension (Pylance) for semantic reference counts?',
+    vscode.l10n.t('Python Reference Counter is most accurate and fastest with a Python language server. Install the official Python extension (Pylance) for semantic reference counts?'),
     install,
     dontShow
   );

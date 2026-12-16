@@ -1,0 +1,11 @@
+{
+  "{0} reference": "{0} 个引用",
+  "{0} references": "{0} 个引用",
+  "? references": "? 个引用",
+  "Show references to {0}": "查看 {0} 的所有引用",
+  "Waiting for the Python language server to finish indexing": "正在等待 Python 语言服务器完成索引",
+  "Could not resolve references. See Output ▸ Python Reference Counter for details.": "无法获取引用，详情请查看“输出”面板中的 Python Reference Counter。",
+  "Python Reference Counter is most accurate and fastest with a Python language server. Install the official Python extension (Pylance) for semantic reference counts?": "Python Reference Counter 配合 Python 语言服务器使用时，计数更准确、速度也更快。要安装官方 Python 扩展（含 Pylance）吗？",
+  "Install Python extension": "安装 Python 扩展",
+  "Don't show again": "不再提示"
+}

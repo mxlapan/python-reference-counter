@@ -22,8 +22,20 @@ jobs:
           node-version: '24'
           cache: 'npm'
 
+      - name: Check tag matches package.json version
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          if [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match package.json version ${version}"
+            exit 1
+          fi
+
       - name: Install Dependencies
         run: npm ci
+
+      # Nothing is published unless compile, lint and the test suite pass.
+      - name: Test
+        run: xvfb-run -a npm test
 
       - name: Package Extension
         run: npx vsce package
@@ -37,4 +49,21 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Publish to VS Code Marketplace
-        run: npx vsce publish --packagePath *.vsix -p ${{ secrets.VSCE_PAT }}
+        run: npx vsce publish --packagePath *.vsix -p "$VSCE_PAT"
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+
+      # Open VSX serves VSCodium, Cursor, Windsurf, Gitpod and other editors
+      # that cannot use Microsoft's Marketplace. Skipped until an OVSX_PAT
+      # repository secret exists.
+      - name: Check for Open VSX token
+        id: ovsx
+        run: echo "enabled=$([ -n "$OVSX_PAT" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+
+      - name: Publish to Open VSX
+        if: steps.ovsx.outputs.enabled == 'true'
+        run: npx --yes ovsx@1.5.0 publish *.vsix -p "$OVSX_PAT"
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}

@@ -1,0 +1,10 @@
+{
+  "description": "Show Python function / method / class reference counts via CodeLens (PyCharm style).",
+  "config.showZeroReferences": "Show the CodeLens even when a symbol has zero references.",
+  "config.enableFor": "Which Python symbols get a reference count.",
+  "config.enableFor.both": "Classes, functions and methods",
+  "config.enableFor.classes": "Class definitions only",
+  "config.enableFor.functions": "Functions and methods only",
+  "config.countImports": "Count `import` statements as references. A language server reports the name in `from module import name` as a reference, which inflates the count of every symbol used across files. Off by default so the number reflects actual use sites.",
+  "config.enableFallbackWorkspaceScan": "Used **only** when no Python language server responds (none installed, or one that hasn't answered for several minutes): estimate counts with a plain-text scan of the workspace's `.py` files. Slower, and may also count unrelated symbols that share a name."
+}

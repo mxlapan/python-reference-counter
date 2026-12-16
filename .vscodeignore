@@ -14,6 +14,11 @@ coverage/**
 .vscode-test/**
 .vscode-test.mjs
 
+# Images: only the Marketplace icon ships. The icon source (icon.svg) is not
+# needed, and README images are served from GitHub (vsce rewrites the links).
+images/**
+!images/icon.png
+
 # Editor / VCS / misc
 .claude/**
 .vscode/**
@@ -27,5 +32,6 @@ coverage/**
 .yarnrc
 vsc-extension-quickstart.md
 
-# Ship: package.json, README.md, README.zh-CN.md, CHANGELOG.md,
-# CHANGELOG.zh-CN.md, LICENSE, out/extension.js (everything not ignored above).
+# Ship: package.json, package.nls*.json, l10n/, README.md, README.zh-CN.md,
+# CHANGELOG.md, CHANGELOG.zh-CN.md, LICENSE, images/icon.png, out/extension.js
+# (everything not ignored above).

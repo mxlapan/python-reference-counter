@@ -1,0 +1,10 @@
+{
+  "description": "通过 CodeLens 显示 Python 函数 / 方法 / 类的引用次数（PyCharm 风格）。",
+  "config.showZeroReferences": "符号没有任何引用时也显示 CodeLens。",
+  "config.enableFor": "为哪些 Python 符号显示引用次数。",
+  "config.enableFor.both": "类、函数和方法",
+  "config.enableFor.classes": "仅类定义",
+  "config.enableFor.functions": "仅函数和方法",
+  "config.countImports": "把 `import` 语句也算作引用。语言服务器会把 `from module import name` 里的名字当作一次引用，导致每个跨文件使用的符号都多算一次。默认关闭，让数字只反映真正的使用位置。",
+  "config.enableFallbackWorkspaceScan": "**仅**在没有 Python 语言服务器响应时使用（未安装，或几分钟内都没有响应）：用纯文本扫描工作区的 `.py` 文件来估算引用数。速度较慢，同名但无关的符号也可能被算进去。"
+}

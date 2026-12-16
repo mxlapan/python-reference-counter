@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    # The suite runs on stable VS Code only: mocha 11 needs Node >= 18.18, newer
+    # than the extension host of the oldest supported VS Code (1.74, Node 16).
+    # Compatibility with that version is enforced at compile time instead:
+    # @types/vscode is pinned to 1.74.0, so using a newer API fails the build.
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Install Dependencies
+        run: npm ci
+
+      # pretest compiles and lints first.
+      - name: Test
+        run: xvfb-run -a npm test
+
+      # Catches manifest problems (icon, nls keys, engines vs @types/vscode)
+      # before a release tag does.
+      - name: Package
+        run: npx vsce package --out extension.vsix

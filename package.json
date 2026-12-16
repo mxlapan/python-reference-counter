@@ -1,11 +1,13 @@
 {
   "name": "python-reference-counter",
   "displayName": "Python Reference Counter",
-  "description": "Show Python function / method / class reference counts via CodeLens (PyCharm style).",
-  "version": "2.1.0",
+  "description": "%description%",
+  "version": "2.2.0",
   "publisher": "maxim-lapan",
+  "icon": "images/icon.png",
+  "l10n": "./l10n",
   "engines": {
-    "vscode": "^1.102.0"
+    "vscode": "^1.74.0"
   },
   "categories": [
     "Other"
@@ -32,7 +34,7 @@
         "pythonReferenceCounter.showZeroReferences": {
           "type": "boolean",
           "default": true,
-          "description": "Show CodeLens even when there are zero references"
+          "markdownDescription": "%config.showZeroReferences%"
         },
         "pythonReferenceCounter.enableFor": {
           "type": "string",
@@ -42,22 +44,22 @@
             "functions"
           ],
           "enumDescriptions": [
-            "Count references for both classes and functions/methods",
-            "Count references for class definitions only",
-            "Count references for functions and methods only"
+            "%config.enableFor.both%",
+            "%config.enableFor.classes%",
+            "%config.enableFor.functions%"
           ],
           "default": "both",
-          "description": "Which Python symbols to show reference counts for"
+          "markdownDescription": "%config.enableFor%"
         },
         "pythonReferenceCounter.countImports": {
           "type": "boolean",
           "default": false,
-          "description": "Count `import` statements as references. A language server reports the name in `from module import name` as a reference, which inflates the count of every symbol used across files. Off by default so the number reflects actual use sites."
+          "markdownDescription": "%config.countImports%"
         },
         "pythonReferenceCounter.enableFallbackWorkspaceScan": {
           "type": "boolean",
           "default": true,
-          "description": "Safety net for when no Python language server resolves a symbol (e.g. the Python/Pylance extension is missing or still indexing): perform a naive workspace-wide text scan. Slower and may include false positives. When a language server returns results, those are always used and this scan is skipped."
+          "markdownDescription": "%config.enableFallbackWorkspaceScan%"
         }
       }
     }
@@ -73,7 +75,7 @@
   "devDependencies": {
     "@types/mocha": "^10.0.10",
     "@types/node": "20.x",
-    "@types/vscode": "^1.102.0",
+    "@types/vscode": "1.74.0",
     "@typescript-eslint/eslint-plugin": "^8.31.1",
     "@typescript-eslint/parser": "^8.31.1",
     "@vscode/test-cli": "^0.0.11",

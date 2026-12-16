@@ -7,6 +7,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and this project adheres (as applicable) to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0] - 2026-12-16
+### Added
+- Extension icon. Without one, the Extensions view showed a placeholder icon, and in a narrow sidebar the extension's name was out of line with the others
+- CodeLens for Python cells in Jupyter notebooks
+- Simplified Chinese translations for the settings, CodeLens text, tooltips and the install prompt
+- Tooltips on CodeLenses
+
+### Changed
+- Saving a file now re-checks counts only in files that are currently visible; other files are re-checked the next time they are shown. Previously every save re-queried every cached count in every open file, which kept the language server busy when auto-save was on
+- The suggestion to install the Python extension now appears only when no Python language server responds. Previously it appeared at startup whenever Microsoft's Python extension was not installed, even if another language server was in use
+- The `…` placeholder and `? references` are no longer clickable (clicking them opened an empty references view)
+- The minimum VS Code version is now 1.74
+- Setting descriptions are rendered as Markdown
+
+### Performance
+- The fallback text scan (used only when there is no language server) reads files in parallel and reuses its index across files, instead of rescanning the workspace every time you switch files
+
+### Fixed
+- A scan cancelled partway through could be cached and reused as if it were complete
+- A re-check requested while another re-check of the same file was running was dropped
+
+### Internal
+- CI runs compile, lint, the tests and packaging on every push and pull request
+- The release workflow runs the tests first, checks that the tag matches the `package.json` version, and also publishes to Open VSX when an `OVSX_PAT` secret is set
+- Tests for the caching and re-check logic
+
 ## [2.1.0] - 2026-08-25
 ### Fixed
 - Workspace text scan no longer runs when a non-Microsoft language server is in use. Server detection sniffed for the `ms-python.python` / `ms-python.vscode-pylance` extension ids, so Pyright, basedpyright, Jedi and Ruff users — and anyone whose Python extension lives on the other side of a Remote/WSL split, where `getExtension` cannot see it — were classified as "no language server" and got the workspace-wide scan on every symbol. Detection is now capability-based: the scan is disabled the moment any server answers a document-symbol or reference query
